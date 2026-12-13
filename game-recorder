@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Launch the Game Recorder window. Extra options (for keyboard shortcuts):
+#   --toggle-record  --toggle-pause  --marker  --screenshot  --toggle-live
+cd "$(dirname "$(readlink -f "$0")")" && exec python3 -m gamerec "$@"
