@@ -32,6 +32,8 @@ class Settings:
     quality: str = "standard"
     mic_enabled: bool = False
     mic_source: str = ""
+    desktop_enabled: bool = False
+    desktop_source: str = ""        # "" = whatever output is the default right now
     platform: str = "Twitch"
     custom_url: str = ""
     stream_quality: str = "720p60"

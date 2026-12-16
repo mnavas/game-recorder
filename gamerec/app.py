@@ -106,6 +106,7 @@ class Window(Adw.ApplicationWindow):
         self.eng = app.engine
         self.dev = device.DeviceStatus()
         self._mics: list[device.AudioSource] = []
+        self._outputs: list[device.AudioSource] = []
         self._recent_rows: list[Adw.ActionRow] = []
         self._slow_since: float | None = None
         self._loading_driver = False
@@ -154,6 +155,7 @@ class Window(Adw.ApplicationWindow):
         self._refresh_recent()
         self._check_unfinished()
         self._refresh_mics()
+        self._refresh_outputs()
         GLib.timeout_add(250, self._tick)
         threading.Thread(target=self._device_loop, daemon=True).start()
 
@@ -248,6 +250,18 @@ class Window(Adw.ApplicationWindow):
                                     visible=self.s.mic_enabled)
         self.mic_row.connect("notify::selected", self._on_mic_selected)
         group.add(self.mic_row)
+
+        self.desk_switch = Adw.SwitchRow(title="Computer sound",
+                                         subtitle="Friends on Discord or a call, and anything else this PC "
+                                                  "plays, as its own audio track",
+                                         active=self.s.desktop_enabled)
+        self.desk_switch.connect("notify::active", self._on_desk_switch)
+        group.add(self.desk_switch)
+        self.desk_row = Adw.ComboRow(title="Record from", model=Gtk.StringList(),
+                                     subtitle="Default follows whatever speakers or headphones you use",
+                                     visible=self.s.desktop_enabled)
+        self.desk_row.connect("notify::selected", self._on_desk_selected)
+        group.add(self.desk_row)
         return group
 
     def _build_name(self) -> Gtk.Widget:
@@ -260,7 +274,8 @@ class Window(Adw.ApplicationWindow):
     def _update_summary(self):
         q = QUALITY_LABELS[QUALITY_KEYS.index(self.s.quality)] if self.s.quality in QUALITY_KEYS else ""
         mic = "mic on" if self._mic() else "mic off"
-        self.name_group.set_description(f"{short_path(self.s.folder)} · {q} · {mic}")
+        pc = " · PC sound on" if self._desktop() else ""
+        self.name_group.set_description(f"{short_path(self.s.folder)} · {q} · {mic}{pc}")
 
     def _build_stream_settings(self) -> Gtk.Widget:
         group = Adw.PreferencesGroup(
@@ -299,7 +314,8 @@ class Window(Adw.ApplicationWindow):
     def _set(self, key: str, value) -> None:
         setattr(self.s, key, value)
         self.s.save()
-        if key in ("folder", "quality", "mic_enabled", "mic_source") and hasattr(self, "name_group"):
+        if key in ("folder", "quality", "mic_enabled", "mic_source", "desktop_enabled",
+                   "desktop_source") and hasattr(self, "name_group"):
             self._update_summary()
 
     def _on_quality(self, row, *_):
@@ -364,6 +380,43 @@ class Window(Adw.ApplicationWindow):
 
     def _apply_engine_mic(self):
         self.eng.mic = self._mic()
+        self.eng.desktop = self._desktop()
+
+    # computer sound (what the speakers play: Discord, calls…)
+    def _refresh_outputs(self):
+        def work():
+            outs = device.speaker_outputs()
+            GLib.idle_add(self._set_outputs, outs)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_outputs(self, outs):
+        self._outputs = outs
+        labels = ["Default output"] + [o.label for o in outs]
+        self._desk_updating = True
+        self.desk_row.set_model(Gtk.StringList.new(labels))
+        idx = next((i + 1 for i, o in enumerate(outs) if o.name == self.s.desktop_source), 0)
+        self.desk_row.set_selected(idx)
+        self._desk_updating = False
+        self._apply_engine_mic()
+
+    def _on_desk_switch(self, row, *_):
+        self._set("desktop_enabled", row.get_active())
+        self.desk_row.set_visible(row.get_active())
+        if row.get_active():
+            self._refresh_outputs()
+        self._apply_engine_mic()
+
+    def _on_desk_selected(self, row, *_):
+        if getattr(self, "_desk_updating", False):
+            return
+        i = row.get_selected()
+        self._set("desktop_source", self._outputs[i - 1].name if 1 <= i <= len(self._outputs) else "")
+        self._apply_engine_mic()
+
+    def _desktop(self) -> str | None:
+        if not self.s.desktop_enabled:
+            return None
+        return self.s.desktop_source or device.DEFAULT_MONITOR
 
     def _on_platform(self, row, *_):
         plat = PLATFORM_KEYS[row.get_selected()]
@@ -394,7 +447,8 @@ class Window(Adw.ApplicationWindow):
         self.s.name = self.name_row.get_text()
         self.s.save()
         try:
-            final = self.eng.start_recording(self.s.folder, self.s.name, self.s.quality, self._mic())
+            final = self.eng.start_recording(self.s.folder, self.s.name, self.s.quality, self._mic(),
+                                             self._desktop())
             self._slow_since = None
             self.toast(f"Recording to {final.name}")
         except Exception as e:  # noqa: BLE001

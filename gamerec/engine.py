@@ -71,9 +71,10 @@ class Session:
     parts: list[Path] = field(default_factory=list)
     durations: list[float] = field(default_factory=list)   # finished parts
     markers: list[float] = field(default_factory=list)
+    desktop: str | None = None      # computer sound (Discord, calls…), own track
 
     def manifest(self) -> dict:
-        return {"final": str(self.final), "quality": self.quality, "mic": self.mic,
+        return {"final": str(self.final), "quality": self.quality, "mic": self.mic, "desktop": self.desktop,
                 "parts": [p.name for p in self.parts], "durations": self.durations,
                 "markers": self.markers}
 
@@ -111,6 +112,7 @@ class Engine:
         self._rate = 60.0                 # input frame rate, for frames -> seconds
         self.game_audio: str | None = None
         self.mic: str | None = None           # mic for streaming when not recording
+        self.desktop: str | None = None       # computer sound, likewise
         self._fails = 0
         self.video_dev: str | None = None
         RUNTIME.mkdir(parents=True, exist_ok=True)
@@ -160,7 +162,7 @@ class Engine:
 
     # ------------------------------------------------------------- recording
     def start_recording(self, folder: str | Path, name: str, quality: str = "standard",
-                        mic: str | None = None) -> Path:
+                        mic: str | None = None, desktop: str | None = None) -> Path:
         with self._lock:
             if self.session or self.finalizing:
                 raise RuntimeError("Already recording")
@@ -175,7 +177,7 @@ class Engine:
                 n += 1
             parts_dir = folder / f"{PARTS_PREFIX}{stamp}"
             parts_dir.mkdir()
-            self.session = Session(folder, final, parts_dir, quality, mic)
+            self.session = Session(folder, final, parts_dir, quality, mic, desktop=desktop)
             self.session.save_manifest()
             self.paused = False
             try:
@@ -298,10 +300,11 @@ class Engine:
         if not game and device.FAKE:
             game = "fake-game-audio"
         mic = self.session.mic if self.session else self.mic
+        desktop = self.session.desktop if self.session else self.desktop
         cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning",
                "-progress", "pipe:1", "-nostats", "-y"]
         cmd += self._video_input()
-        a_game = a_mic = None
+        a_game = a_mic = a_desk = None
         idx = 1
         if game:
             cmd += self._audio_input(game, 440)
@@ -309,6 +312,10 @@ class Engine:
         if mic:
             cmd += self._audio_input(mic, 880)
             a_mic, idx = idx, idx + 1
+        if desktop:
+            cmd += self._audio_input(desktop, 660)
+            a_desk, idx = idx, idx + 1
+        audio = [a for a in (a_game, a_mic, a_desk) if a is not None]
 
         vouts = (["rec"] if rec else []) + ["snap"] + (["live"] if live else [])
         fc = [f"[0:v]format=yuv420p,split={len(vouts)}" + "".join(f"[v{n}]" for n in vouts)]
@@ -316,8 +323,9 @@ class Engine:
         sw, sh, sfps, skbps = STREAM_QUALITIES[self.stream_quality]
         if live:
             fc.append(f"[vlive]scale={sw}:{sh}:flags=bicubic,fps={sfps}[vliveo]")
-            if a_game is not None and a_mic is not None:
-                fc.append(f"[{a_game}:a][{a_mic}:a]amix=inputs=2:duration=longest:normalize=0[alive]")
+            if len(audio) > 1:   # the stream gets one mix of everything
+                fc.append("".join(f"[{a}:a]" for a in audio)
+                          + f"amix=inputs={len(audio)}:duration=longest:normalize=0[alive]")
         cmd += ["-filter_complex", ";".join(fc)]
 
         part = None
@@ -331,15 +339,15 @@ class Engine:
                 cmd += ["-map", f"{a_game}:a"]
             if a_mic is not None:
                 cmd += ["-map", f"{a_mic}:a"]
+            if a_desk is not None:
+                cmd += ["-map", f"{a_desk}:a"]
             cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf)]
-            if a_game is not None or a_mic is not None:
+            if audio:
                 cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000"]
-            n = 0
-            if a_game is not None:
-                cmd += [f"-metadata:s:a:{n}", "title=Game"]
-                n += 1
-            if a_mic is not None:
-                cmd += [f"-metadata:s:a:{n}", "title=Microphone"]
+            titles = [t for a, t in ((a_game, "Game"), (a_mic, "Microphone"), (a_desk, "Computer audio"))
+                      if a is not None]
+            for n, t in enumerate(titles):
+                cmd += [f"-metadata:s:a:{n}", f"title={t}"]
             cmd += ["-f", "matroska", str(part)]
 
         cmd += ["-map", "[vsnapo]", "-c:v", "png", "-compression_level", "1",
@@ -349,12 +357,10 @@ class Engine:
             self._port = _free_udp_port()
             gop = sfps * 2
             cmd += ["-map", "[vliveo]"]
-            if a_game is not None and a_mic is not None:
+            if len(audio) > 1:
                 cmd += ["-map", "[alive]"]
-            elif a_game is not None:
-                cmd += ["-map", f"{a_game}:a"]
-            elif a_mic is not None:
-                cmd += ["-map", f"{a_mic}:a"]
+            elif audio:
+                cmd += ["-map", f"{audio[0]}:a"]
             cmd += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
                     "-b:v", f"{skbps}k", "-maxrate", f"{skbps}k", "-bufsize", f"{skbps * 2}k",
                     "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
@@ -605,7 +611,7 @@ def recover(parts_dir: Path) -> Path | None:
     m = json.loads((parts_dir / "manifest.json").read_text())
     sess = Session(parts_dir.parent, Path(m["final"]), parts_dir, m.get("quality", "standard"),
                    m.get("mic"), [parts_dir / n for n in m["parts"]],
-                   m.get("durations", []), m.get("markers", []))
+                   m.get("durations", []), m.get("markers", []), m.get("desktop"))
     if sess.final.exists():
         sess.final = sess.final.with_name(sess.final.stem + "_recovered.mkv")
     return finalize(sess)

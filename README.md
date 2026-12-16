@@ -39,10 +39,15 @@ Open **Game Recorder** from the app grid (or run `./game-recorder`).
 | **Marker** | Ctrl+M. Becomes a chapter: VLC → Playback → Chapter |
 | **Screenshot** | Ctrl+Shift+S. PNG in `<folder>/Screenshots/` |
 | **Go Live** | Ctrl+L. Streams to Twitch / YouTube / any RTMP server, with or without recording |
-| ⚙ **Settings** | Ctrl+,. Folder, quality, microphone, stream platform/key/quality |
+| ⚙ **Settings** | Ctrl+,. Folder, quality, microphone, computer sound, stream platform/key/quality |
 
 - **Name** for the next recording is on the main window; it's added to the file name.
 - **Microphone commentary** goes in as a separate audio track (mixed in for the stream).
+- **Computer sound** (optional, under the microphone in Settings) records what this PC plays —
+  friends on Discord or a call, music — as a third track, *Computer audio*. *Default output*
+  follows whatever speakers or headphones are in use; you can also pick one. The stream gets one
+  mix of game, mic and computer sound. If the game's own sound also plays through this PC, you'd
+  hear it twice — leave the switch off then, or pick an output the game doesn't use.
 - The **stream key** is stored in the GNOME keyring, not in a file.
 - If the stream drops, it retries every 5 s; the recording is never affected.
 - If the app is killed or the laptop crashes mid-recording, the next start offers

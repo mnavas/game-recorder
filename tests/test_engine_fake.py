@@ -89,6 +89,29 @@ sinfo = probe(stream_out)
 sv = [s for s in sinfo["streams"] if s["codec_type"] == "video"]
 check(bool(sv) and sv[0]["height"] == 720, "stream is 720p")
 check(not any(k == "error" for k, _ in events), "no error events")
+
+print("record with mic + computer sound, through a pause and while live")
+stream2 = tmp / "stream2.ts"
+final2 = eng.start_recording(tmp, "voices", "light", mic="fake-mic", desktop="@DEFAULT_MONITOR@")
+time.sleep(3)
+eng.pause()
+time.sleep(1)
+eng.resume()
+eng.go_live("file:" + str(stream2), "720p60")
+time.sleep(4)
+eng.stop_live()
+time.sleep(1)
+eng.stop_recording()
+for _ in range(60):
+    if not eng.finalizing:
+        break
+    time.sleep(0.5)
+info2 = probe(final2)
+titles = [s.get("tags", {}).get("title") for s in info2["streams"] if s["codec_type"] == "audio"]
+check(titles == ["Game", "Microphone", "Computer audio"], f"three audio tracks {titles}")
+a_streams = [s for s in probe(stream2)["streams"] if s["codec_type"] == "audio"]
+check(len(a_streams) == 1, "the stream gets one mixed audio track")
+check(not any(k == "error" for k, _ in events), "still no error events")
 eng.shutdown()
 print("\nRESULT:", "FAILED" if failed else "all passed", f"(files in {tmp})")
 sys.exit(1 if failed else 0)

@@ -173,6 +173,31 @@ def game_audio_source(sources: list[AudioSource] | None = None) -> str | None:
     return None
 
 
+# Records whatever the default output (speakers / headphones) is playing, and
+# follows it when you switch outputs. Understood by ffmpeg's pulse input on
+# both PulseAudio and PipeWire.
+DEFAULT_MONITOR = "@DEFAULT_MONITOR@"
+
+
+def speaker_outputs() -> list[AudioSource]:
+    """Each output (speakers, headphones, HDMI…) as a recordable "monitor" —
+    what the computer is playing on it: game chat, Discord, calls, music."""
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout
+        objs = json.loads(out or "[]")
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return []
+    found = []
+    for o in objs:
+        props = (o.get("info") or {}).get("props") or {}
+        if o.get("type") == "PipeWire:Interface:Node" and props.get("media.class") == "Audio/Sink":
+            name = props.get("node.name")
+            if name:
+                found.append(AudioSource(name + ".monitor",
+                                         props.get("node.description") or props.get("node.nick") or name))
+    return found
+
+
 def microphones(sources: list[AudioSource] | None = None) -> list[AudioSource]:
     """Audio inputs that aren't the capture card (mics, headsets)."""
     return [s for s in (sources if sources is not None else audio_sources())
