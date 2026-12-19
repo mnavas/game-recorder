@@ -34,6 +34,7 @@ class Settings:
     mic_source: str = ""
     desktop_enabled: bool = False
     desktop_source: str = ""        # "" = whatever output is the default right now
+    split_audio: bool = False       # voices as .mp3 files next to the video (for editing)
     platform: str = "Twitch"
     custom_url: str = ""
     stream_quality: str = "720p60"

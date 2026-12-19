@@ -109,6 +109,34 @@ for _ in range(60):
 info2 = probe(final2)
 titles = [s.get("tags", {}).get("title") for s in info2["streams"] if s["codec_type"] == "audio"]
 check(titles == ["Game", "Microphone", "Computer audio"], f"three audio tracks {titles}")
+print("record with voices as separate .mp3 files, through a pause")
+final3 = eng.start_recording(tmp, "split", "light", mic="fake-mic", desktop="@DEFAULT_MONITOR@",
+                             split_audio=True)
+time.sleep(3)
+eng.add_marker()
+eng.pause()
+time.sleep(1)
+eng.resume()
+time.sleep(2)
+eng.stop_recording()
+for _ in range(60):
+    if not eng.finalizing:
+        break
+    time.sleep(0.5)
+info3 = probe(final3)
+titles3 = [s.get("tags", {}).get("title") for s in info3["streams"] if s["codec_type"] == "audio"]
+check(titles3 == ["Game"], f"video keeps only the game sound {titles3}")
+check(len(info3.get("chapters", [])) == 2, "chapters kept after splitting")
+mp3s = engine.audio_files_for(final3)
+check([p.name.split(" - ")[1] for p in mp3s] == ["Microphone.mp3", "Computer audio.mp3"],
+      f"two mp3 files {[p.name for p in mp3s]}")
+vdur = float(info3["format"]["duration"])
+for p in mp3s:
+    i = probe(p)
+    d = float(i["format"]["duration"])
+    st = float(i["streams"][0].get("start_time", 0))
+    check(abs(d - vdur) < 0.15 and st < 0.06, f"{p.name}: {d:.2f}s vs video {vdur:.2f}s, starts {st:.3f}")
+
 a_streams = [s for s in probe(stream2)["streams"] if s["codec_type"] == "audio"]
 check(len(a_streams) == 1, "the stream gets one mixed audio track")
 check(not any(k == "error" for k, _ in events), "still no error events")

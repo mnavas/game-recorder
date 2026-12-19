@@ -48,6 +48,13 @@ Open **Game Recorder** from the app grid (or run `./game-recorder`).
   follows whatever speakers or headphones are in use; you can also pick one. The stream gets one
   mix of game, mic and computer sound. If the game's own sound also plays through this PC, you'd
   hear it twice — leave the switch off then, or pick an output the game doesn't use.
+- **Save voices as separate .mp3 files** (shown once the mic or computer sound is on): when the
+  recording is saved, the mic and computer sound come out of the video into their own files next
+  to it, e.g. `2026-12-19_20-00-00_zelda - Microphone.mp3` and `… - Computer audio.mp3`. The video
+  keeps the game sound. All the files start at the video's first frame and end at its last
+  frame, pauses included, so in a video editor you drop them all at 0:00 and they line up. With
+  the switch off, they stay as extra tracks inside the video. If splitting ever fails, the video
+  keeps every track.
 - The **stream key** is stored in the GNOME keyring, not in a file.
 - If the stream drops, it retries every 5 s; the recording is never affected.
 - If the app is killed or the laptop crashes mid-recording, the next start offers

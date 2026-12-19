@@ -72,9 +72,11 @@ class Session:
     durations: list[float] = field(default_factory=list)   # finished parts
     markers: list[float] = field(default_factory=list)
     desktop: str | None = None      # computer sound (Discord, calls…), own track
+    split_audio: bool = False       # mic / computer sound as .mp3 files next to the video
 
     def manifest(self) -> dict:
         return {"final": str(self.final), "quality": self.quality, "mic": self.mic, "desktop": self.desktop,
+                "split_audio": self.split_audio,
                 "parts": [p.name for p in self.parts], "durations": self.durations,
                 "markers": self.markers}
 
@@ -162,7 +164,8 @@ class Engine:
 
     # ------------------------------------------------------------- recording
     def start_recording(self, folder: str | Path, name: str, quality: str = "standard",
-                        mic: str | None = None, desktop: str | None = None) -> Path:
+                        mic: str | None = None, desktop: str | None = None,
+                        split_audio: bool = False) -> Path:
         with self._lock:
             if self.session or self.finalizing:
                 raise RuntimeError("Already recording")
@@ -177,7 +180,8 @@ class Engine:
                 n += 1
             parts_dir = folder / f"{PARTS_PREFIX}{stamp}"
             parts_dir.mkdir()
-            self.session = Session(folder, final, parts_dir, quality, mic, desktop=desktop)
+            self.session = Session(folder, final, parts_dir, quality, mic, desktop=desktop,
+                                   split_audio=split_audio)
             self.session.save_manifest()
             self.paused = False
             try:
@@ -595,8 +599,71 @@ def finalize(sess: Session) -> Path | None:
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0 or not sess.final.exists():
             raise RuntimeError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "ffmpeg failed")
+    if sess.split_audio:
+        split_voice_tracks(sess.final)    # failure keeps every track inside the video
     shutil.rmtree(sess.parts_dir, ignore_errors=True)
     return sess.final
+
+
+def audio_files_for(video: Path) -> list[Path]:
+    """The .mp3 voice files saved next to a recording, if any."""
+    return [p for t in VOICE_TRACKS if (p := video.with_name(f"{video.stem} - {t}.mp3")).exists()]
+
+
+VOICE_TRACKS = ("Microphone", "Computer audio")
+
+
+def split_voice_tracks(video: Path) -> list[Path]:
+    """Move the Microphone / Computer audio tracks out of the video into .mp3
+    files beside it. They are cut from the very same recording, so every file
+    starts at the video's first frame and has its length: drop them all at 0:00
+    in an editor and they line up. The game sound stays in the video."""
+    try:
+        info = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(video)],
+            capture_output=True, text=True, timeout=60).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    audio = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
+    titles = [(s.get("tags") or {}).get("title", "") for s in audio]
+    voices = [(n, t) for n, t in enumerate(titles) if t in VOICE_TRACKS]
+    if not voices:
+        return []
+    try:
+        length = float((info.get("format") or {}).get("duration") or 0) or probe_duration(video)
+    except ValueError:
+        length = probe_duration(video)
+    made: list[Path] = []
+    try:
+        for n, t in voices:
+            out = video.with_name(f"{video.stem} - {t}.mp3")
+            # first_pts=0 pads silence if the track started a hair after the video,
+            # so 0:00 in the mp3 is 0:00 in the video; async fills any gap at a
+            # pause; apad + -t make it end exactly where the video ends.
+            cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", str(video),
+                   "-map", f"0:a:{n}", "-af", "aresample=async=1:first_pts=0,apad",
+                   *(["-t", f"{length:.3f}"] if length > 0 else []),
+                   "-c:a", "libmp3lame", "-q:a", "2", "-metadata", f"title={video.stem} ({t})",
+                   str(out)]
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            if p.returncode != 0 or not out.exists():
+                raise RuntimeError(p.stderr.strip()[-200:] or "ffmpeg failed")
+            made.append(out)
+        keep = [n for n, t in enumerate(titles) if t not in VOICE_TRACKS]
+        tmp = video.with_name(video.stem + ".tmp.mkv")
+        cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", str(video),
+               "-map", "0:v", *sum((["-map", f"0:a:{n}"] for n in keep), []),
+               "-map_chapters", "0", "-c", "copy", str(tmp)]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(p.stderr.strip()[-200:] or "ffmpeg failed")
+        os.replace(tmp, video)
+        return made
+    except Exception:  # noqa: BLE001
+        for f in made:
+            f.unlink(missing_ok=True)
+        return []
 
 
 def find_unfinished(folder: str | Path) -> list[Path]:
@@ -611,7 +678,8 @@ def recover(parts_dir: Path) -> Path | None:
     m = json.loads((parts_dir / "manifest.json").read_text())
     sess = Session(parts_dir.parent, Path(m["final"]), parts_dir, m.get("quality", "standard"),
                    m.get("mic"), [parts_dir / n for n in m["parts"]],
-                   m.get("durations", []), m.get("markers", []), m.get("desktop"))
+                   m.get("durations", []), m.get("markers", []), m.get("desktop"),
+                   m.get("split_audio", False))
     if sess.final.exists():
         sess.final = sess.final.with_name(sess.final.stem + "_recovered.mkv")
     return finalize(sess)

@@ -262,7 +262,20 @@ class Window(Adw.ApplicationWindow):
                                      visible=self.s.desktop_enabled)
         self.desk_row.connect("notify::selected", self._on_desk_selected)
         group.add(self.desk_row)
+
+        self.split_switch = Adw.SwitchRow(
+            title="Save voices as separate .mp3 files",
+            subtitle="Mic and computer sound saved beside the video, lined up with it "
+                     "for editing. Off: extra tracks inside the video",
+            active=self.s.split_audio)
+        self.split_switch.connect("notify::active", lambda r, *_: self._set("split_audio", r.get_active()))
+        group.add(self.split_switch)
+        self._update_split_visible()
         return group
+
+    def _update_split_visible(self):
+        if hasattr(self, "split_switch"):
+            self.split_switch.set_visible(self.s.mic_enabled or self.s.desktop_enabled)
 
     def _build_name(self) -> Gtk.Widget:
         self.name_group = Adw.PreferencesGroup(title="Next recording")
@@ -275,7 +288,8 @@ class Window(Adw.ApplicationWindow):
         q = QUALITY_LABELS[QUALITY_KEYS.index(self.s.quality)] if self.s.quality in QUALITY_KEYS else ""
         mic = "mic on" if self._mic() else "mic off"
         pc = " · PC sound on" if self._desktop() else ""
-        self.name_group.set_description(f"{short_path(self.s.folder)} · {q} · {mic}{pc}")
+        mp3 = " · voices as .mp3" if self.s.split_audio and (self._mic() or self._desktop()) else ""
+        self.name_group.set_description(f"{short_path(self.s.folder)} · {q} · {mic}{pc}{mp3}")
 
     def _build_stream_settings(self) -> Gtk.Widget:
         group = Adw.PreferencesGroup(
@@ -315,7 +329,7 @@ class Window(Adw.ApplicationWindow):
         setattr(self.s, key, value)
         self.s.save()
         if key in ("folder", "quality", "mic_enabled", "mic_source", "desktop_enabled",
-                   "desktop_source") and hasattr(self, "name_group"):
+                   "desktop_source", "split_audio") and hasattr(self, "name_group"):
             self._update_summary()
 
     def _on_quality(self, row, *_):
@@ -363,6 +377,7 @@ class Window(Adw.ApplicationWindow):
     def _on_mic_switch(self, row, *_):
         self._set("mic_enabled", row.get_active())
         self.mic_row.set_visible(row.get_active())
+        self._update_split_visible()
         if row.get_active():
             self._refresh_mics()
         self._apply_engine_mic()
@@ -402,6 +417,7 @@ class Window(Adw.ApplicationWindow):
     def _on_desk_switch(self, row, *_):
         self._set("desktop_enabled", row.get_active())
         self.desk_row.set_visible(row.get_active())
+        self._update_split_visible()
         if row.get_active():
             self._refresh_outputs()
         self._apply_engine_mic()
@@ -448,7 +464,7 @@ class Window(Adw.ApplicationWindow):
         self.s.save()
         try:
             final = self.eng.start_recording(self.s.folder, self.s.name, self.s.quality, self._mic(),
-                                             self._desktop())
+                                             self._desktop(), split_audio=self.s.split_audio)
             self._slow_since = None
             self.toast(f"Recording to {final.name}")
         except Exception as e:  # noqa: BLE001
@@ -613,7 +629,8 @@ class Window(Adw.ApplicationWindow):
         a.lookup_action("record-toggle").set_enabled(not saving)
 
         # lock settings that can't change mid-session
-        for w in (self.quality_row, self.mic_switch, self.mic_row, self.folder_row, self.name_row):
+        for w in (self.quality_row, self.mic_switch, self.mic_row, self.folder_row, self.name_row,
+                  self.desk_switch, self.desk_row, self.split_switch):
             w.set_sensitive(not rec and not saving)
         for w in (self.platform_row, self.url_row, self.key_row, self.squality_row):
             w.set_sensitive(not live)
@@ -714,7 +731,9 @@ class Window(Adw.ApplicationWindow):
     def on_engine_event(self, kind: str, msg: str):
         if kind == "saved":
             p = Path(msg)
-            self.toast(f"Saved {p.name}", msg)
+            extra = engine.audio_files_for(p)
+            self.toast(f"Saved {p.name}" + (f" + {len(extra)} .mp3 voice file{'s' if len(extra) > 1 else ''}"
+                                            if extra else ""), msg)
             self._refresh_recent()
             self.app.notify("Recording saved", p.name)
         elif kind in ("error", "live-error"):
